@@ -6,10 +6,12 @@ LABEL org.opencontainers.image.source="https://github.com/Gransam/open-terminal-
 
 USER root
 
-# Recherche rapide dans le code et les fichiers.
+# Recherche rapide dans le code et les fichiers, et rendu 3D.
+# Blender Debian utilise le Python systeme : python3-numpy est requis pour glTF,
+# independamment de NumPy deja installe dans /usr/local pour Open Terminal.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ripgrep fd-find shellcheck shfmt git-lfs postgresql-client redis-tools \
-      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl blender \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl blender python3-numpy \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 
