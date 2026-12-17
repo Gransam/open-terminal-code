@@ -34,3 +34,31 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "invalid.json").write_text("{")
     assert len(read()) == 2 and warnings
 print("Capability registry runtime checks: OK")
+
+# Playwright's browser IDs and cache directory names are not identical.
+generator = runpy.run_path("/usr/local/lib/open-terminal/register-capabilities")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    manifest = root / "browsers.json"
+    manifest.write_text(json.dumps({"browsers": [
+        {"name": "chromium", "revision": "1234"},
+        {"name": "chromium-headless-shell", "revision": "1235"},
+    ]}))
+    binaries = [
+        root / "chromium-1234/chrome-linux64/chrome",
+        root / "chromium_headless_shell-1235/chrome-headless-shell-linux64/chrome-headless-shell",
+    ]
+    for binary in binaries:
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+        binary.chmod(0o755)
+    rules = generator["browser_requirements"](manifest, root)
+    assert [r["value"] for r in rules] == [str(p) for p in binaries]
+    binaries[1].unlink()
+    try:
+        generator["browser_requirements"](manifest, root)
+    except RuntimeError as error:
+        assert "chromium-headless-shell" in str(error)
+    else:
+        raise AssertionError("Missing browser must not be reported as installed")
+print("Playwright cache naming regression test: OK")

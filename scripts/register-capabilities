@@ -115,7 +115,8 @@ def browser_requirements(manifest_path, cache):
         ("chromium-headless-shell", {"chrome-headless-shell", "headless_shell"}),
     ):
         entry = next(item for item in entries if item["name"] == name)
-        directory = cache / f"{name}-{entry['revision']}"
+        # Playwright's registry replaces hyphens with underscores in cache directory names.
+        directory = cache / f"{name.replace('-', '_')}-{entry['revision']}"
         candidates = sorted(p for p in directory.rglob("*")
                             if p.name in executables and p.is_file() and os.access(p, os.X_OK))
         if not candidates:
