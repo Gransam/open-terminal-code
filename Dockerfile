@@ -9,12 +9,15 @@ USER root
 # Recherche rapide dans le code et les fichiers.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ripgrep fd-find shellcheck shfmt git-lfs postgresql-client redis-tools \
-      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl blender \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 
 # Tests et automatisation Python.
 RUN python -m pip install --no-cache-dir pytest httpx playwright ruff yamllint pytest-cov pytest-asyncio
+
+# Analyse de maillages 3D dans le Python du terminal (bpy est fourni par Blender).
+RUN python -m pip install --no-cache-dir trimesh
 
 # Navigateurs Playwright preinstalles dans une couche commune de l'image.
 # Les telechargements implicites pendant npm install restent desactives.
@@ -82,6 +85,13 @@ RUN chmod +x /usr/local/bin/capture-web /usr/local/bin/check-web /usr/local/bin/
     && python -m py_compile /usr/local/bin/capture-web /usr/local/bin/check-web /usr/local/bin/smoke-browser \
     && test -x /usr/bin/chromium \
     && runuser -u user -- /usr/local/bin/smoke-browser
+
+# Test 3D reel : Cycles CPU, export GLB et lecture Trimesh, sans session graphique.
+COPY scripts/smoke-blender /usr/local/bin/smoke-blender
+RUN chmod +x /usr/local/bin/smoke-blender \
+    && python -m py_compile /usr/local/bin/smoke-blender \
+    && blender --version \
+    && runuser -u user -- /usr/local/bin/smoke-blender
 
 # Contexte minimal pour tous les modeles IA ; les logiciels restent decouvrables a la demande.
 # Garder le prompt systeme dynamique officiel (ne pas definir OPEN_TERMINAL_SYSTEM_PROMPT).
