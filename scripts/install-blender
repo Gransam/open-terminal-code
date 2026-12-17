@@ -125,6 +125,7 @@ def main():
         output = subprocess.check_output([str(link), "--version"], text=True)
         if output.splitlines()[0] != f"Blender {version}":
             raise RuntimeError(f"Unexpected Blender version: {output}")
+        (target / ".open-terminal-version").write_text(version + "\n", encoding="utf-8")
         print(output, flush=True)
 
 

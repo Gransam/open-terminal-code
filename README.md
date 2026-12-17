@@ -24,6 +24,21 @@ Deux usages coexistent : le Chromium systeme `/usr/bin/chromium` reste disponibl
 
 Pour tester PowerShell : `pwsh -NoProfile -Command '$PSVersionTable.PSVersion'`, `Invoke-Pester ./tests`, `Invoke-ScriptAnalyzer ./script.ps1`. PowerShell s'execute sous **Linux** : les modules propres a Windows, le Registre et les cmdlets Windows ne sont pas disponibles ici.
 
+## Decouverte des outils
+
+`list-tools` affiche un resume par famille des commandes et bibliotheques detectees, sans lancer Blender, Chromium ou les autres logiciels lourds. Les versions Python et npm proviennent des metadonnees installees ; la version Blender officielle est enregistree lors de son installation. Le resume n'affiche que les outils detectes, pas une promesse de fonctionnalites.
+
+```bash
+list-tools              # resume concis par famille
+list-tools --all        # commandes du PATH, paquets Python/npm globaux et Debian
+list-tools --json       # resume JSON pour les agents
+list-tools --all --json # inventaire detaille JSON
+```
+
+L'inventaire est local, sans acces reseau ni installation de paquets. Il reflecte le PATH et l'environnement Python courant, les paquets npm globaux et, avec `--all`, les paquets Debian installes. Les environnements virtuels ou dependances locales d'un autre projet, modules PowerShell et outils natifs d'Open WebUI ne sont pas inventories exhaustivement. La presence d'un outil ne garantit pas son bon fonctionnement : utiliser les tests ou commandes adaptes si besoin.
+
+Le build verifie que `list-tools` fonctionne en utilisateur non-root et retrouve notamment Blender, Trimesh, Chromium et Playwright. Le contexte des modeles mentionne cette commande sans enumerer tous les logiciels.
+
 ## Chromium et instructions automatiques pour les modeles IA
 
 L'image configure deux descriptions **courtes** (`OPEN_TERMINAL_INFO` et `OPEN_TERMINAL_EXECUTE_DESCRIPTION`) : elles encouragent la decouverte des commandes et bibliotheques a la demande plutot que de figer un inventaire d'outils dans le prompt. Le modele choisit librement sa methode.

@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Discover installed terminal tools without installing or starting them."""
+
+import argparse
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+# A small, curated index for the summary, not an installed-package manifest.
+# Every entry is checked against the actual environment at runtime.
+GROUPS = {
+    "Development": {
+        "commands": "python python3 node npm npx uv uvx git gh gcc g++ make cmake tsc tsx eslint prettier pytest ruff pwsh shellcheck shfmt git-lfs rg fd yq jq docker".split(),
+        "python": "pytest pytest-cov pytest-asyncio httpx ruff yamllint".split(),
+        "node": "typescript tsx eslint prettier html-validate".split(),
+    },
+    "Web and browser": {
+        "commands": "chromium playwright capture-web check-web smoke-browser".split(),
+        "python": "playwright requests beautifulsoup4 lxml".split(),
+        "node": ["playwright"],
+    },
+    "3D and graphics": {
+        "commands": "blender smoke-blender openscad inkscape dot convert magick".split(),
+        "python": "trimesh pillow opencv-python-headless".split(),
+        "node": ["@gltf-transform/cli", "three"],
+    },
+    "Documents and media": {
+        "commands": "libreoffice pandoc pdflatex pdftoppm pdftotext pdfinfo ffmpeg ffprobe tesseract exiftool qpdf ocrmypdf typst".split(),
+        "python": "python-docx python-pptx openpyxl weasyprint pypdf pymupdf reportlab".split(),
+        "node": [],
+    },
+    "Data and science": {
+        "commands": "sqlite3 psql redis-cli duckdb jupyter".split(),
+        "python": "numpy pandas scipy scikit-learn matplotlib seaborn plotly sqlalchemy duckdb polars pyarrow sympy".split(),
+        "node": [],
+    },
+    "System and networking": {
+        "commands": "curl wget ssh rsync tar zip unzip xz zstd 7z htop lsof dig ip tmux list-tools".split(),
+        "python": [],
+        "node": [],
+    },
+}
+
+
+def normalized(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def python_packages():
+    result = {}
+    for dist in metadata.distributions():
+        name = dist.metadata.get("Name")
+        if name:
+            key = normalized(name)
+            # Metadata discovery follows the active interpreter's search path.
+            result.setdefault(key, dist.version)
+    return dict(sorted(result.items()))
+
+
+def node_packages(warnings):
+    npm = shutil.which("npm")
+    if not npm:
+        return {}
+    try:
+        root = Path(subprocess.check_output(
+            [npm, "root", "-g"], text=True, timeout=10,
+            stderr=subprocess.DEVNULL,
+        ).strip())
+        paths = []
+        for child in root.iterdir():
+            if child.name.startswith("@"):
+                paths.extend(child.iterdir())
+            elif not child.name.startswith("."):
+                paths.append(child)
+    except (OSError, subprocess.SubprocessError) as error:
+        warnings.append(f"Could not inspect global npm packages: {error}")
+        return {}
+    result = {}
+    for path in paths:
+        try:
+            manifest = json.loads((path / "package.json").read_text(encoding="utf-8"))
+            if manifest.get("name") and manifest.get("version"):
+                result[manifest["name"]] = manifest["version"]
+        except (OSError, ValueError):
+            continue
+    return dict(sorted(result.items()))
+
+
+def all_commands():
+    result = {}
+    for directory in os.get_exec_path():
+        try:
+            for entry in os.scandir(directory or "."):
+                try:
+                    if entry.is_file() and os.access(entry.path, os.X_OK):
+                        result.setdefault(entry.name, os.path.abspath(entry.path))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return dict(sorted(result.items()))
+
+
+def debian_packages(warnings):
+    query = shutil.which("dpkg-query")
+    if not query:
+        return {}
+    try:
+        output = subprocess.check_output(
+            [query, "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\t${Version}\n"],
+            text=True, timeout=15, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        warnings.append(f"Could not inspect Debian packages: {error}")
+        return {}
+    packages = {}
+    for line in output.splitlines():
+        status, sep, rest = line.partition("\t")
+        name, sep2, version = rest.partition("\t")
+        if sep and sep2 and len(status) >= 2 and status[1] == "i":
+            packages[name] = version
+    return dict(sorted(packages.items()))
+
+
+def blender_info():
+    command = shutil.which("blender")
+    if not command:
+        return {}
+    result = {"path": command}
+    binary = Path(command).resolve()
+    if binary == Path("/opt/blender/blender"):
+        try:
+            version = (binary.parent / ".open-terminal-version").read_text(
+                encoding="utf-8"
+            ).strip()
+            if re.fullmatch(r"\d+\.\d+\.\d+", version):
+                result["version"] = version
+        except OSError:
+            pass
+    return result
+
+
+def collect(detailed):
+    warnings = []
+    py = python_packages()
+    node = node_packages(warnings)
+    data = {
+        "python": {"executable": sys.executable, "version": sys.version.split()[0]},
+        "blender": blender_info(),
+        "groups": {},
+        "warnings": warnings,
+    }
+    for name, group in GROUPS.items():
+        commands = {}
+        for command in group["commands"]:
+            path = shutil.which(command)
+            if path:
+                commands[command] = path
+        data["groups"][name] = {
+            "commands": commands,
+            "python_packages": {key: py[key] for key in group["python"] if key in py},
+            "node_global_packages": {key: node[key] for key in group["node"] if key in node},
+        }
+    if detailed:
+        data.update(
+            commands=all_commands(),
+            python_packages=py,
+            node_global_packages=node,
+            debian_packages=debian_packages(warnings),
+        )
+    return data
+
+
+def pairs(mapping):
+    return ", ".join(f"{name} {version}" for name, version in mapping.items())
+
+
+def text_output(data, detailed):
+    print(f"Python {data['python']['version']} ({data['python']['executable']})")
+    if data["blender"]:
+        print("Blender " + data["blender"].get("version", "(version not recorded)"))
+    for name, group in data["groups"].items():
+        if not any(group.values()):
+            continue
+        print(f"\n{name}:")
+        if group["commands"]:
+            print("  Commands: " + ", ".join(group["commands"]))
+        if group["python_packages"]:
+            print("  Python: " + pairs(group["python_packages"]))
+        if group["node_global_packages"]:
+            print("  npm global: " + pairs(group["node_global_packages"]))
+    if detailed:
+        for key in ("commands", "python_packages", "node_global_packages", "debian_packages"):
+            print(f"\n{key} ({len(data[key])}):")
+            for name, value in data[key].items():
+                print(f"  {name}\t{value}")
+    else:
+        print("\nUse list-tools --all for the detailed local inventory or --json for JSON.")
+    for warning in data["warnings"]:
+        print(f"Warning: {warning}", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all", action="store_true", help="include all PATH executables and installed package metadata")
+    parser.add_argument("--json", action="store_true", help="output JSON")
+    args = parser.parse_args()
+    data = collect(args.all)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        text_output(data, args.all)
+
+
+if __name__ == "__main__":
+    main()

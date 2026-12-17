@@ -101,9 +101,15 @@ RUN chmod +x /usr/local/bin/smoke-blender \
     && blender --version \
     && runuser -u user -- /usr/local/bin/smoke-blender
 
+# Inventaire local, sans installation ni lancement de logiciels lourds.
+COPY scripts/list-tools /usr/local/bin/list-tools
+RUN chmod +x /usr/local/bin/list-tools \
+    && python -m py_compile /usr/local/bin/list-tools \
+    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--all", "--json"], text=True)); assert {"blender", "chromium", "capture-web", "check-web", "smoke-blender", "pwsh", "list-tools"} <= d["commands"].keys(); assert d["blender"]["version"]; assert "trimesh" in d["python_packages"]; assert "playwright" in d["node_global_packages"]'
+
 # Contexte minimal pour tous les modeles IA ; les logiciels restent decouvrables a la demande.
 # Garder le prompt systeme dynamique officiel (ne pas definir OPEN_TERMINAL_SYSTEM_PROMPT).
-ENV OPEN_TERMINAL_INFO="You have a capable, persistent Linux development environment. Discover available tools and libraries as needed; verify before claiming anything is missing. Choose freely between integrated Browser tools (when available), Playwright, shell commands, and other methods based on the task. Playwright supports deeper scripted browser automation; neither option is mandatory. Verify results, adapt to failures, and preserve existing work. For image analysis, read actual pixels with read_file; display_file only opens the user viewer."
+ENV OPEN_TERMINAL_INFO="You have a capable, persistent Linux development environment. Use list-tools to discover installed tools and libraries as needed (list-tools --all for a detailed inventory); verify before claiming anything is missing. Choose freely between integrated Browser tools (when available), Playwright, shell commands, and other methods based on the task. Playwright supports deeper scripted browser automation; neither option is mandatory. Verify results, adapt to failures, and preserve existing work. For image analysis, read actual pixels with read_file; display_file only opens the user viewer."
 ENV OPEN_TERMINAL_EXECUTE_DESCRIPTION="Explore the environment and inspect command results. For Open Terminal Browser > Ports live previews, run development servers as managed foreground processes and track them with get_process_status."
 
 # Reprendre l'utilisateur non-root et le repertoire de travail de l'image officielle.
