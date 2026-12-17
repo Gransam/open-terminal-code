@@ -6,12 +6,11 @@ LABEL org.opencontainers.image.source="https://github.com/Gransam/open-terminal-
 
 USER root
 
-# Recherche rapide dans le code et les fichiers, et rendu 3D.
-# Blender Debian utilise le Python systeme : python3-numpy est requis pour glTF,
-# independamment de NumPy deja installe dans /usr/local pour Open Terminal.
+# Recherche rapide dans le code et les fichiers, et dependances runtime Blender.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ripgrep fd-find shellcheck shfmt git-lfs postgresql-client redis-tools \
-      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl blender python3-numpy \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl \
+      libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxkbcommon0 libxrandr2 libxxf86vm1 libsm6 libice6 libgomp1 libwayland-client0 xz-utils \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 
@@ -88,7 +87,14 @@ RUN chmod +x /usr/local/bin/capture-web /usr/local/bin/check-web /usr/local/bin/
     && test -x /usr/bin/chromium \
     && runuser -u user -- /usr/local/bin/smoke-browser
 
-# Test 3D reel : Cycles CPU, export GLB et lecture Trimesh, sans session graphique.
+# Blender officiel : derniere version stable (toutes branches), ou version precise en option.
+# L'archive est verifiee et extraite dans la meme couche, sans conserver le telechargement.
+ARG BLENDER_VERSION=latest
+COPY scripts/install-blender /tmp/install-blender
+RUN python /tmp/install-blender --version "$BLENDER_VERSION" \
+    && rm -f /tmp/install-blender
+
+# Test 3D reel : Cycles CPU avec OpenImageDenoise, export GLB et lecture Trimesh.
 COPY scripts/smoke-blender /usr/local/bin/smoke-blender
 RUN chmod +x /usr/local/bin/smoke-blender \
     && python -m py_compile /usr/local/bin/smoke-blender \

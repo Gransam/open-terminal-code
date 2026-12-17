@@ -18,7 +18,7 @@ Outils ajoutes et partages entre toutes les instances :
 | Bases de donnees | `psql` (client PostgreSQL), `redis-cli` (client Redis) |
 | Documents et images | `tesseract` (OCR anglais/francais), `exiftool` |
 | PowerShell | `pwsh` (PowerShell 7), `Pester`, `PSScriptAnalyzer` |
-| Creation et rendu 3D | `blender` (Cycles CPU, API `bpy`), `trimesh` (Python du terminal) |
+| Creation et rendu 3D | `blender` (binaire officiel, Cycles CPU, OpenImageDenoise, API `bpy`), `trimesh` (Python du terminal) |
 
 Deux usages coexistent : le Chromium systeme `/usr/bin/chromium` reste disponible (notamment pour Browser), et les navigateurs Chromium officiels attendus par **Playwright Python et Node.js** sont telecharges **une fois pendant la construction de l'image** dans `/opt/playwright-browsers` (`PLAYWRIGHT_BROWSERS_PATH`). Cela inclut Chromium et son headless shell. Les conteneurs reutilisent les couches de l'image Docker : `chromium.launch(headless=True)` fonctionne normalement **sans `executable_path` ni installation supplementaire**. Si un projet installe une autre version de Playwright exigeant une revision differente, celle-ci peut toutefois necessiter une installation adaptee.
 
@@ -59,7 +59,11 @@ Il genere `desktop.png`, `tablet.png`, `mobile.png` et `report.json`. Il teste n
 
 ## Creation et rendu 3D headless
 
-Blender est installe avec son moteur Cycles et son API Python `bpy`. Aucun GPU, serveur MCP ou bureau graphique supplementaire n'est necessaire pour le rendu CPU. `trimesh` permet d'inspecter les maillages et fichiers 3D depuis le Python habituel du terminal, sans lancer Blender.
+Blender est installe depuis les archives Linux x64 officielles de la Blender Foundation, avec Cycles, OpenImageDenoise et son propre Python (`bpy`, NumPy). Le paquet Blender Debian n'est plus utilise. Aucun GPU, serveur MCP ou bureau graphique supplementaire n'est necessaire pour le rendu CPU. `trimesh` permet d'inspecter les maillages et fichiers 3D depuis le Python habituel du terminal, sans lancer Blender.
+
+Lors de chaque reconstruction, `scripts/install-blender` recherche la derniere version stable disponible sur [download.blender.org/release/](https://download.blender.org/release/), toutes branches confondues (y compris les nouvelles versions majeures). Les Alpha, Beta et RC sont exclus. L'archive est verifiee avec le SHA-256 officiel avant extraction dans `/opt/blender`, puis supprimee. La commande `blender` est disponible dans le PATH. Il n'y a pas de telechargement au demarrage des conversations.
+
+Pour figer exceptionnellement une version ou revenir a une version compatible, utiliser l'argument Docker `--build-arg BLENDER_VERSION=x.y.z` (par defaut : `latest`). Une nouvelle version majeure peut modifier les API et les formats de fichiers : le test du build protege les fonctions essentielles, pas tous les projets Blender existants. Un build en echec ne publie pas une nouvelle image.
 
 Pour executer un script Blender dans le workspace :
 
@@ -67,13 +71,13 @@ Pour executer un script Blender dans le workspace :
 blender --background --factory-startup --threads 2 --python-exit-code 1 --python scene.py
 ```
 
-Le script `scene.py` utilise `import bpy` (dans Blender, pas dans le Python systeme). Pour les rendus, choisir `scene.render.engine = "CYCLES"`, `scene.cycles.device = "CPU"`, et conserver un nombre de threads raisonnable (`scene.render.threads_mode = "FIXED"`, `scene.render.threads = 2`).
+Le script `scene.py` utilise `import bpy` (dans Blender, pas dans le Python systeme). Pour les rendus, choisir `scene.render.engine = "CYCLES"`, `scene.cycles.device = "CPU"`, activer le denoising (`scene.cycles.use_denoising = True`, `scene.cycles.denoiser = "OPENIMAGEDENOISE"`, `scene.cycles.denoising_use_gpu = False`), et conserver un nombre de threads raisonnable (`scene.render.threads_mode = "FIXED"`, `scene.render.threads = 2`).
 
 Sur le LXC Coolify de 3 vCPU et 8 Go de RAM partages, commencer par des apercus de 512 x 512 pixels, 16 a 32 echantillons avec denoising, puis augmenter seulement si necessaire. Eviter plusieurs rendus simultanes et les animations lourdes. Ces reglages sont indicatifs, pas des limites imposees par l'image ; les limites globales CPU/RAM doivent etre gerees par l'orchestrateur si necessaire.
 
 Les fichiers PNG peuvent etre analyses avec `read_file` (modele compatible vision) et presentes avec `display_file`. Blender peut aussi exporter en GLB pour une visualisation web ou generer des sequences d'images a assembler avec FFmpeg, deja disponible.
 
-Le test `smoke-blender` est execute au build en utilisateur non-root, sans DISPLAY ni WAYLAND_DISPLAY. Il realise un petit rendu Cycles CPU, exporte le cube de la scene d'usine en GLB, puis verifie le PNG et charge le maillage avec Trimesh. Il utilise un repertoire temporaire nettoye automatiquement et impose un timeout au processus Blender. Il est aussi executable manuellement :
+Le test `smoke-blender` est execute au build en utilisateur non-root, sans DISPLAY ni WAYLAND_DISPLAY. Il realise un petit rendu Cycles CPU avec OpenImageDenoise active sur CPU, exporte le cube de la scene d'usine en GLB, puis verifie le PNG et charge le maillage avec Trimesh. Il utilise un repertoire temporaire nettoye automatiquement et impose un timeout au processus Blender. Il est aussi executable manuellement :
 
 ```bash
 smoke-blender
