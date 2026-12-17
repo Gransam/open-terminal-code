@@ -30,7 +30,10 @@ Pour tester PowerShell : `pwsh -NoProfile -Command '$PSVersionTable.PSVersion'`,
 `list-tools` affiche un resume par famille des commandes et bibliotheques detectees, sans lancer Blender, Chromium ou les autres logiciels lourds. Les versions Python et npm proviennent des metadonnees installees ; la version Blender officielle est enregistree lors de son installation. Le resume n'affiche que les outils detectes, pas une promesse de fonctionnalites.
 
 ```bash
-list-tools              # resume concis par famille
+list-tools              # resume par famille et capacites configurees
+list-tools godot        # capacites et exemples pour Godot
+list-tools blender      # capacites et exemples pour Blender
+list-tools --capabilities # registre seul, avec indications d'utilisation
 list-tools --all        # commandes du PATH, paquets Python/npm globaux et Debian
 list-tools --json       # resume JSON pour les agents
 list-tools --all --json # inventaire detaille JSON
@@ -38,7 +41,11 @@ list-tools --all --json # inventaire detaille JSON
 
 L'inventaire est local, sans acces reseau ni installation de paquets. Il reflecte le PATH et l'environnement Python courant, les paquets npm globaux et, avec `--all`, les paquets Debian installes. Les environnements virtuels ou dependances locales d'un autre projet, modules PowerShell et outils natifs d'Open WebUI ne sont pas inventories exhaustivement. La presence d'un outil ne garantit pas son bon fonctionnement : utiliser les tests ou commandes adaptes si besoin.
 
-Le build verifie que `list-tools` fonctionne en utilisateur non-root et retrouve notamment Blender, Trimesh, Chromium et Playwright. Le contexte des modeles mentionne cette commande sans enumerer tous les logiciels.
+Le registre extensible `/etc/open-terminal/capabilities.d/*.json` est genere au build par `scripts/register-capabilities` apres les tests correspondants. Il expose initialement Blender, Godot, Playwright et PowerShell : versions detectees, chemins, ressources preinstallees, conseils d'utilisation et tests executes. Il est lu automatiquement par `list-tools` : un nouveau manifeste de schema 1 ne demande aucune modification du lecteur.
+
+Les statuts `available` et `needs_check` correspondent a des controles locaux (fichiers, droits, chemins, versions de paquets, variables). `build-tested` indique un test reussi lors de la construction dont les prerequis sont toujours presents ; il ne signifie pas que le test a ete relance ni que les fichiers ont ete reverifies par hash. Les fonctionnalites non couvertes ne sont pas inventoriees automatiquement. Aucun moteur ni navigateur n'est lance par `list-tools`, et aucun telechargement n'est effectue.
+
+Le build verifie les capacites et la consultation ciblee en utilisateur non-root. Le contexte des modeles recommande de reutiliser les ressources installees, de verifier les types de fichiers, de borner les sorties de commandes et de travailler progressivement. Ces consignes ne sont pas une limitation technique des sorties du terminal.
 
 ## Chromium et instructions automatiques pour les modeles IA
 

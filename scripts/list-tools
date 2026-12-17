@@ -164,6 +164,72 @@ def godot_info():
     return result
 
 
+REGISTRY = Path("/etc/open-terminal/capabilities.d")
+
+
+def requirement_ok(rule, py, node):
+    """Declarative, local checks only: never execute commands from a manifest."""
+    kind, value = rule["kind"], rule["value"]
+    expected = rule.get("expected")
+    if kind == "command":
+        path = shutil.which(value)
+        return bool(path) and (expected is None or str(Path(path).resolve()) == expected)
+    if kind == "file":
+        path = Path(value)
+        return path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+    if kind == "directory":
+        return Path(value).is_dir() and os.access(value, os.R_OK | os.X_OK)
+    if kind == "executable":
+        return Path(value).is_file() and os.access(value, os.X_OK)
+    if kind == "marker":
+        path = Path(value)
+        return path.is_file() and path.stat().st_size <= 4096 and path.read_text().strip() == expected
+    if kind == "python_package":
+        return value in py and (expected is None or py[value] == expected)
+    if kind == "node_package":
+        return value in node and (expected is None or node[value] == expected)
+    if kind == "env":
+        return os.environ.get(value) == expected
+    return False
+
+
+def check_rules(rules, py, node):
+    failed = []
+    for rule in rules:
+        try:
+            ok = requirement_ok(rule, py, node)
+        except (OSError, ValueError, KeyError, TypeError):
+            ok = False
+        if not ok:
+            failed.append(rule)
+    return failed
+
+
+def registered_capabilities(py, node, warnings, registry=REGISTRY):
+    result = {}
+    for path in sorted(registry.glob("*.json")):
+        try:
+            if path.stat().st_size > 65536:
+                raise ValueError("manifest exceeds size limit")
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["schema"] != 1 or record["tool"] != path.stem:
+                raise ValueError("invalid schema or tool ID")
+            shared = check_rules(record["requires"], py, node)
+            features = []
+            for capability in record["capabilities"]:
+                failed = shared + check_rules(capability["requires"], py, node)
+                features.append({
+                    **capability,
+                    "status": "available" if not failed else "needs_check",
+                    "unmet_requirements": failed,
+                    "build_validation_applies": not failed and bool(capability.get("validated_by")),
+                })
+            result[record["tool"]] = {**record, "capabilities": features}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            warnings.append(f"Could not read capability manifest {path.name}: {error}")
+    return result
+
+
 def collect(detailed):
     warnings = []
     py = python_packages()
@@ -174,6 +240,7 @@ def collect(detailed):
         "godot": godot_info(),
         "groups": {},
         "warnings": warnings,
+        "capabilities": registered_capabilities(py, node, warnings),
     }
     for name, group in GROUPS.items():
         commands = {}
@@ -200,6 +267,27 @@ def pairs(mapping):
     return ", ".join(f"{name} {version}" for name, version in mapping.items())
 
 
+def capability_output(records, detailed=False):
+    for tool, record in records.items():
+        print(f"\n{tool} {record['version']}:")
+        for feature in record["capabilities"]:
+            available = feature["status"] == "available"
+            status = "available" if available else "needs check"
+            if feature["build_validation_applies"]:
+                status += "; build-tested"
+            print(f"  [{status}] {feature['name']}")
+            if feature.get("hint"):
+                print("    " + feature["hint"])
+            if not available:
+                for rule in feature["unmet_requirements"]:
+                    print(f"    Unmet: {rule['kind']} {rule['value']}")
+            if detailed and feature.get("validated_by"):
+                print("    Build test: " + feature["validated_by"] + " (not rerun)")
+        if detailed:
+            for hint in record.get("usage", []):
+                print("  " + hint)
+
+
 def text_output(data, detailed):
     print(f"Python {data['python']['version']} ({data['python']['executable']})")
     if data["blender"]:
@@ -216,24 +304,45 @@ def text_output(data, detailed):
             print("  Python: " + pairs(group["python_packages"]))
         if group["node_global_packages"]:
             print("  npm global: " + pairs(group["node_global_packages"]))
+    if data["capabilities"]:
+        print("\nConfigured capabilities (local checks; build tests not rerun):")
+        capability_output(data["capabilities"])
     if detailed:
         for key in ("commands", "python_packages", "node_global_packages", "debian_packages"):
             print(f"\n{key} ({len(data[key])}):")
             for name, value in data[key].items():
                 print(f"  {name}\t{value}")
     else:
-        print("\nUse list-tools --all for the detailed local inventory or --json for JSON.")
+        print("\nUse list-tools TOOL for focused details, --capabilities for all capabilities, --all for full inventory, or --json.")
     for warning in data["warnings"]:
         print(f"Warning: {warning}", file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--all", action="store_true", help="include all PATH executables and installed package metadata")
+    parser.add_argument("tool", nargs="?", help="show focused capabilities for a registered tool")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--all", action="store_true", help="include all PATH executables and installed package metadata")
+    modes.add_argument("--capabilities", action="store_true", help="show only registered capabilities")
     parser.add_argument("--json", action="store_true", help="output JSON")
     args = parser.parse_args()
+    if args.tool and (args.all or args.capabilities):
+        parser.error("Choose a tool, --all, or --capabilities")
     data = collect(args.all)
-    if args.json:
+    if args.tool or args.capabilities:
+        records = data["capabilities"]
+        if args.tool:
+            key = args.tool.lower()
+            if key not in records:
+                parser.error(f"No registered capabilities for {key}; use list-tools or list-tools --all")
+            records = {key: records[key]}
+        if args.json:
+            print(json.dumps({"capabilities": records, "warnings": data["warnings"]}, indent=2, ensure_ascii=False))
+        else:
+            capability_output(records, detailed=True)
+            for warning in data["warnings"]:
+                print(f"Warning: {warning}", file=sys.stderr)
+    elif args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False))
     else:
         text_output(data, args.all)

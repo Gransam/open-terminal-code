@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Generate capability manifests after the corresponding image smoke tests pass.
+
+Run as root during the image build, not on terminal startup. All probes are local.
+"""
+
+import argparse
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+REGISTRY = Path("/etc/open-terminal/capabilities.d")
+
+
+def rule(kind, value, expected=None):
+    item = {"kind": kind, "value": str(value)}
+    if expected is not None:
+        item["expected"] = expected
+    return item
+
+
+def command(name):
+    path = shutil.which(name)
+    if not path:
+        raise RuntimeError(f"Missing command: {name}")
+    return rule("command", name, str(Path(path).resolve()))
+
+
+def marker(path):
+    return rule("marker", path, path.read_text().strip())
+
+
+def file(path):
+    if not path.is_file() or path.stat().st_size == 0:
+        raise RuntimeError(f"Missing resource: {path}")
+    return rule("file", path)
+
+
+def py_package(name):
+    return rule("python_package", name, metadata.version(name))
+
+
+def feature(name, test, requires=(), hint=None):
+    item = {"name": name, "validated_by": test, "requires": list(requires)}
+    if hint:
+        item["hint"] = hint
+    return item
+
+
+def manifest(tool, version, requires, capabilities, usage):
+    return {
+        "schema": 1, "tool": tool, "version": version,
+        "requires": requires, "capabilities": capabilities, "usage": usage,
+    }
+
+
+def blender():
+    root = Path("/opt/blender")
+    version = marker(root / ".open-terminal-version")
+    test = "smoke-blender"
+    return manifest("blender", version["expected"], [command("blender"), version], [
+        feature("Headless Python scripting (bpy inside Blender)", test,
+                hint="Use Blender's bundled Python; do not install bpy into system Python."),
+        feature("Cycles CPU rendering with OpenImageDenoise", test,
+                hint="CPU denoising already tested; no GPU or additional renderer required."),
+        feature("GLB export and Trimesh mesh import", test, [py_package("trimesh")]),
+    ], [
+        "blender --background --factory-startup --threads 2 --python-exit-code 1 --python scene.py",
+        "For modest CPU renders: start with small previews, CPU Cycles and OpenImageDenoise.",
+        "smoke-blender is a runnable example; read it in bounded sections.",
+    ])
+
+
+def godot():
+    root = Path("/opt/godot")
+    version = marker(root / ".open-terminal-version")
+    folder = root / "editor_data" / "export_templates" / version["expected"].replace("-", ".")
+    test = "smoke-godot"
+    return manifest("godot", version["expected"], [
+        command("godot"), version, rule("marker", root / "_sc_", ""),
+    ], [
+        feature("Headless editor, GDScript and GLB import", test),
+        feature("3D physics and collisions", test),
+        feature("Web single-thread release export", test,
+                [file(folder / "web_nothreads_release.zip")],
+                f"Release template already installed: {folder}/web_nothreads_release.zip. No download needed."),
+        feature("Web single-thread debug template", None,
+                [file(folder / "web_nothreads_debug.zip")],
+                f"Debug template already installed: {folder}/web_nothreads_debug.zip. Presence checked, debug export not smoke-tested."),
+        feature("WebAssembly startup, physics and keyboard in Chromium", test,
+                [file(folder / "web_nothreads_release.zip"), py_package("playwright"),
+                 rule("env", "PLAYWRIGHT_BROWSERS_PATH", "/opt/playwright-browsers")]
+                + browser_requirements(Path(metadata.distribution("playwright").locate_file(
+                    "playwright/driver/package/browsers.json")), Path("/opt/playwright-browsers")),
+                "Use the registered Playwright capabilities to check browser prerequisites."),
+    ], [
+        "Self-contained Godot: templates are under /opt/godot/editor_data, not ~/.local/share/godot.",
+        "Only Web monothread templates are included; do not download all export templates for a Web project.",
+        'Set renderer/rendering_method="gl_compatibility" and Web preset variant/thread_support=false.',
+        'godot --headless --path . --editor --import',
+        'mkdir -p build/web && godot --headless --path . --export-release "Web" build/web/index.html',
+        "Serve build/web with a managed foreground HTTP server for Live Preview.",
+        "smoke-godot is a complete tested example; read it in bounded sections.",
+    ])
+
+
+def browser_requirements(manifest_path, cache):
+    entries = json.loads(manifest_path.read_text())["browsers"]
+    result = []
+    for name, executables in (
+        ("chromium", {"chrome"}),
+        ("chromium-headless-shell", {"chrome-headless-shell", "headless_shell"}),
+    ):
+        entry = next(item for item in entries if item["name"] == name)
+        directory = cache / f"{name}-{entry['revision']}"
+        candidates = sorted(p for p in directory.rglob("*")
+                            if p.name in executables and p.is_file() and os.access(p, os.X_OK))
+        if not candidates:
+            raise RuntimeError(f"No installed {name} executable in {directory}")
+        result.append(rule("executable", candidates[0]))
+    return result
+
+
+def playwright():
+    cache = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+    python = py_package("playwright")
+    python_manifest = Path(metadata.distribution("playwright").locate_file(
+        "playwright/driver/package/browsers.json"))
+    npm_root = Path(subprocess.check_output(["npm", "root", "-g"], text=True).strip())
+    node_pkg = npm_root / "playwright"
+    node_version = json.loads((node_pkg / "package.json").read_text())["version"]
+    core_package = Path(subprocess.check_output([
+        "node", "-p", "require.resolve('playwright-core/package.json', {paths: [process.argv[1]]})",
+        str(node_pkg),
+    ], text=True).strip())
+    node_manifest = core_package.parent / "browsers.json"
+    shared = [rule("env", "PLAYWRIGHT_BROWSERS_PATH", str(cache))]
+    test = "smoke-browser"
+    return manifest("playwright", f"Python {python['expected']} / Node {node_version}", [], [
+        feature("Python Playwright Chromium and headless shell preinstalled", test,
+                shared + [python] + browser_requirements(python_manifest, cache),
+                "Default chromium.launch(headless=True); no browser download or executable_path required."),
+        feature("Node Playwright Chromium and headless shell preinstalled", test,
+                shared + [command("node"), rule("node_package", "playwright", node_version)]
+                + browser_requirements(node_manifest, cache),
+                "Use installed global Playwright; NODE_PATH=$(npm root -g) for CommonJS require."),
+        feature("System Chromium and capture/check helpers", None,
+                [command("chromium"), command("capture-web"), command("check-web")],
+                "System Chromium is separate from Playwright's browser cache."),
+    ], [
+        f"Browser cache: {cache}",
+        "Use Python or Node Playwright, or integrated Browser tools as appropriate.",
+        "Only install another browser revision if a project truly needs a different Playwright version.",
+        "For visual analysis pass actual screenshot pixels using read_file, not display_file.",
+    ])
+
+
+def powershell():
+    # Validate in the same unprivileged user context as the other smoke tests.
+    program = """
+$ErrorActionPreference = 'Stop'
+$modules = @{}
+foreach ($name in @('Pester', 'PSScriptAnalyzer')) {
+    $module = Get-Module -ListAvailable -Name $name | Sort-Object Version -Descending | Select-Object -First 1
+    if (-not $module) { throw "Missing $name" }
+    Import-Module -Name $module.Path -ErrorAction Stop -WarningAction SilentlyContinue
+    $modules[$name] = @{ version = $module.Version.ToString(); path = $module.Path }
+}
+@{ version = $PSVersionTable.PSVersion.ToString(); modules = $modules } | ConvertTo-Json -Compress -Depth 5
+"""
+    data = json.loads(subprocess.check_output([
+        "runuser", "-u", "user", "--", "pwsh", "-NoLogo", "-NoProfile",
+        "-NonInteractive", "-Command", program,
+    ], text=True, timeout=60))
+    test = "PowerShell non-root module import during build"
+    return manifest("powershell", data["version"], [command("pwsh")], [
+        feature("PowerShell scripting on Linux", test),
+        *[feature(f"{name} {module['version']} installed and imported", test,
+                  [file(Path(module["path"]))])
+          for name, module in sorted(data["modules"].items())],
+    ], [
+        "Invoke-Pester ./tests",
+        "Invoke-ScriptAnalyzer ./script.ps1",
+        "Linux PowerShell, not Windows-specific cmdlets or Registry.",
+    ])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    generators = {"blender": blender, "godot": godot,
+                  "playwright": playwright, "powershell": powershell}
+    parser.add_argument("tools", nargs="+", choices=sorted(generators))
+    args = parser.parse_args()
+    REGISTRY.mkdir(parents=True, exist_ok=True)
+    for tool in args.tools:
+        record = generators[tool]()
+        path = REGISTRY / f"{tool}.json"
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        path.chmod(0o644)
+        print(f"Registered {tool} {record['version']}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

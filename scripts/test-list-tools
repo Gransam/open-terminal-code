@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Check manifest reading, changed prerequisites and untested capabilities."""
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+api = runpy.run_path("/usr/local/bin/list-tools")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    resource = root / "template.zip"
+    resource.write_bytes(b"fixture")
+    requirement = {"kind": "file", "value": str(resource)}
+    record = {
+        "schema": 1, "tool": "fixture", "version": "1", "requires": [],
+        "capabilities": [
+            {"name": "tested", "requires": [requirement], "validated_by": "fixture-test"},
+            {"name": "untested", "requires": [requirement], "validated_by": None},
+        ],
+    }
+    (root / "fixture.json").write_text(json.dumps(record))
+    warnings = []
+    def read():
+        return api["registered_capabilities"]({}, {}, warnings, registry=root)["fixture"]["capabilities"]
+    features = read()
+    assert all(f["status"] == "available" for f in features)
+    assert features[0]["build_validation_applies"]
+    assert not features[1]["build_validation_applies"]
+    resource.unlink()
+    features = read()
+    assert all(f["status"] == "needs_check" for f in features)
+    assert not any(f["build_validation_applies"] for f in features)
+    assert all(f["unmet_requirements"] == [requirement] for f in features)
+    (root / "invalid.json").write_text("{")
+    assert len(read()) == 2 and warnings
+print("Capability registry runtime checks: OK")
