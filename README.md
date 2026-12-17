@@ -19,6 +19,7 @@ Outils ajoutes et partages entre toutes les instances :
 | Documents et images | `tesseract` (OCR anglais/francais), `exiftool` |
 | PowerShell | `pwsh` (PowerShell 7), `Pester`, `PSScriptAnalyzer` |
 | Creation et rendu 3D | `blender` (binaire officiel, Cycles CPU, OpenImageDenoise, API `bpy`), `trimesh` (Python du terminal) |
+| Jeux et simulations | `godot` (GDScript, headless, export Web monothread) |
 
 Deux usages coexistent : le Chromium systeme `/usr/bin/chromium` reste disponible (notamment pour Browser), et les navigateurs Chromium officiels attendus par **Playwright Python et Node.js** sont telecharges **une fois pendant la construction de l'image** dans `/opt/playwright-browsers` (`PLAYWRIGHT_BROWSERS_PATH`). Cela inclut Chromium et son headless shell. Les conteneurs reutilisent les couches de l'image Docker : `chromium.launch(headless=True)` fonctionne normalement **sans `executable_path` ni installation supplementaire**. Si un projet installe une autre version de Playwright exigeant une revision differente, celle-ci peut toutefois necessiter une installation adaptee.
 
@@ -98,11 +99,41 @@ Le test `smoke-blender` est execute au build en utilisateur non-root, sans DISPL
 smoke-blender
 ```
 
+## Godot : jeux et simulations headless
+
+La version de production est verrouillee dans [config/godot-production.json](config/godot-production.json) : version exacte du moteur et empreintes SHA-256 des deux archives officielles. Les builds hebdomadaires ne changent jamais cette version. Seuls les templates Web monothread (debug/release) sont conserves ; pas de .NET ni de SDK supplementaire. Le mode autonome de Godot conserve les templates dans `/opt/godot/editor_data/export_templates`, meme si le home du terminal est monte comme volume.
+
+Pour creer un jeu, utiliser GDScript, le moteur Compatibility et un preset Web avec `variant/thread_support=false`. Blender fournit les modeles GLB ; Three.js reste disponible via installation locale a la demande. Les shaders proceduraux Blender doivent parfois etre convertis en textures compatibles glTF.
+
+```bash
+godot --version
+godot --headless --path . --editor --import
+mkdir -p build/web
+godot --headless --path . --export-release "Web" build/web/index.html
+python -m http.server 8080 --bind 0.0.0.0 --directory build/web
+```
+
+Le preset "Web" doit exister dans le projet. Lancer le serveur HTTP au premier plan pour Live Preview. Le rendu du jeu est execute dans le navigateur qui l'ouvre ; les tests Chromium sur le serveur consomment en revanche ses ressources.
+
+`smoke-godot` genere un mini-projet temporaire : creation d'un GLB avec Blender, import dans Godot, simulation de gravite/collision, export Web et verification Chromium/Playwright du demarrage et du clavier. Le POC est detruit apres le test. Le build bloque si ces tests echouent. Un test local Chromium ne garantit pas les restrictions de l'iframe/proxy Open WebUI : verifier aussi dans Live Preview.
+
+### Production et POC
+
+| Tag GHCR | Usage |
+| --- | --- |
+| `:latest` | Production : Godot fige, mise a jour hebdomadaire du reste |
+| `:godot-common` | Socle technique commun sans Godot, ne pas utiliser comme terminal normal |
+| `:godot-test` | Candidat, construit uniquement a la demande |
+
+Dans Actions > **Test Godot Version** > Run workflow, saisir un tag exact (ex. `4.8-stable` ou un futur `4.9-rc1`). Le candidat reutilise le socle publie `:godot-common` et les empreintes des assets officiels GitHub. Il ne publie jamais `:latest`. Dans Open WebUI, un modele de terminal experimental distinct peut utiliser `ghcr.io/gransam/open-terminal-code:godot-test`.
+
+Promotion **manuelle uniquement** : tester une copie des jeux existants avec le candidat, puis modifier la version et les deux empreintes dans `config/godot-production.json` sur main. Le build normal republie `:latest` uniquement si les tests reussissent. Un POC reussi ne prouve pas l'absence de regressions dans tous les jeux. Conserver les sources de chaque projet et noter la version du moteur utilisee.
+
 ## Mises a jour automatiques
 
 Le workflow [Build Open Terminal Code](.github/workflows/build.yml) :
 
-- se declenche automatiquement a chaque modification du Dockerfile, des scripts `scripts/**` ou du workflow sur `main` ;
+- se declenche automatiquement a chaque modification du Dockerfile, des scripts `scripts/**`, du verrou Godot ou du workflow sur `main` ;
 - se declenche chaque **dimanche a 04:00 UTC** pour prendre la derniere image officielle et reconstruire les outils ;
 - peut etre lance manuellement dans **Actions > Build Open Terminal Code > Run workflow** ;
 - publie le resultat dans GitHub Container Registry (GHCR) sous le tag `:latest` ;

@@ -1,5 +1,6 @@
 # Image Open Terminal complete, mise a jour automatiquement par GitHub Actions.
-FROM ghcr.io/open-webui/open-terminal:latest
+ARG GODOT_BASE=common
+FROM ghcr.io/open-webui/open-terminal:latest AS common
 
 LABEL org.opencontainers.image.source="https://github.com/Gransam/open-terminal-code" \
       org.opencontainers.image.description="Open Terminal full + common development tools for Open WebUI"
@@ -113,5 +114,27 @@ ENV OPEN_TERMINAL_INFO="You have a capable, persistent Linux development environ
 ENV OPEN_TERMINAL_EXECUTE_DESCRIPTION="Explore the environment and inspect command results. For Open Terminal Browser > Ports live previews, run development servers as managed foreground processes and track them with get_process_status."
 
 # Reprendre l'utilisateur non-root et le repertoire de travail de l'image officielle.
+USER user
+WORKDIR /home/user
+
+# Production uses the local common stage. The experimental workflow uses the
+# already published common image, so both variants can share exact layers.
+FROM ${GODOT_BASE} AS final
+USER root
+
+# Empty means use the exact production version and checksums from the lock file.
+ARG GODOT_VERSION=""
+COPY config/godot-production.json /tmp/godot-production.json
+COPY scripts/install-godot /tmp/install-godot
+RUN python /tmp/install-godot --version "$GODOT_VERSION" --lock /tmp/godot-production.json \
+    && rm -f /tmp/install-godot /tmp/godot-production.json
+
+COPY scripts/smoke-godot /usr/local/bin/smoke-godot
+RUN chmod +x /usr/local/bin/smoke-godot \
+    && python -m py_compile /usr/local/bin/smoke-godot \
+    && runuser -u user -- /usr/local/bin/smoke-godot \
+    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--json"], text=True)); assert d["godot"]["version"]; assert "godot" in d["groups"]["3D and graphics"]["commands"]' \
+    && find /opt/godot/editor_data -mindepth 1 -maxdepth 1 ! -name export_templates -exec rm -rf {} +
+
 USER user
 WORKDIR /home/user

@@ -6,6 +6,7 @@ on:
     paths:
       - Dockerfile
       - scripts/**
+      - config/godot-production.json
       - .github/workflows/build.yml
   workflow_dispatch:
   schedule:
@@ -44,6 +45,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # This internal tag contains no Godot. Candidate builds reuse its layers.
+      - name: Build and push shared Godot-free base
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: common
+          pull: true
+          push: true
+          platforms: linux/amd64
+          tags: ghcr.io/gransam/open-terminal-code:godot-common
+
       - name: Build and push custom Open Terminal image
         uses: docker/build-push-action@v6
         with:
@@ -51,6 +63,7 @@ jobs:
           pull: true
           push: true
           platforms: linux/amd64
+          target: final
           tags: ghcr.io/gransam/open-terminal-code:latest
           labels: |
             org.opencontainers.image.source=https://github.com/Gransam/open-terminal-code

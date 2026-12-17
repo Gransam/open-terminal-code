@@ -26,7 +26,7 @@ GROUPS = {
         "node": ["playwright"],
     },
     "3D and graphics": {
-        "commands": "blender smoke-blender openscad inkscape dot convert magick".split(),
+        "commands": "blender smoke-blender godot smoke-godot openscad inkscape dot convert magick".split(),
         "python": "trimesh pillow opencv-python-headless".split(),
         "node": ["@gltf-transform/cli", "three"],
     },
@@ -146,6 +146,24 @@ def blender_info():
     return result
 
 
+def godot_info():
+    command = shutil.which("godot")
+    if not command:
+        return {}
+    result = {"path": command}
+    binary = Path(command).resolve()
+    if binary == Path("/opt/godot/godot"):
+        try:
+            version = (binary.parent / ".open-terminal-version").read_text(
+                encoding="utf-8"
+            ).strip()
+            if re.fullmatch(r"4\.\d+(?:\.\d+)?-(?:stable|rc\d+|beta\d+|dev\d+)", version):
+                result["version"] = version
+        except OSError:
+            pass
+    return result
+
+
 def collect(detailed):
     warnings = []
     py = python_packages()
@@ -153,6 +171,7 @@ def collect(detailed):
     data = {
         "python": {"executable": sys.executable, "version": sys.version.split()[0]},
         "blender": blender_info(),
+        "godot": godot_info(),
         "groups": {},
         "warnings": warnings,
     }
@@ -185,6 +204,8 @@ def text_output(data, detailed):
     print(f"Python {data['python']['version']} ({data['python']['executable']})")
     if data["blender"]:
         print("Blender " + data["blender"].get("version", "(version not recorded)"))
+    if data["godot"]:
+        print("Godot " + data["godot"].get("version", "(version not recorded)"))
     for name, group in data["groups"].items():
         if not any(group.values()):
             continue

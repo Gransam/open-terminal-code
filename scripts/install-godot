@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Install an exact official Godot version and only its single-thread Web templates."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+REPO = "https://github.com/godotengine/godot-builds"
+API = "https://api.github.com/repos/godotengine/godot-builds/releases/tags/"
+TAG = re.compile(r"4\.\d+(?:\.\d+)?-(?:stable|rc\d+|beta\d+|dev\d+)")
+SHA = re.compile(r"[0-9a-f]{64}")
+WEB = ("web_nothreads_release.zip", "web_nothreads_debug.zip")
+
+
+def curl(url, destination):
+    subprocess.run(
+        ["curl", "--fail", "--silent", "--show-error", "--location",
+         "--proto", "=https", "--proto-redir", "=https", "--retry", "4",
+         "--connect-timeout", "20", "--max-time", "1800",
+         "--output", str(destination), url], check=True,
+    )
+
+
+def verified_download(url, destination, expected):
+    if not SHA.fullmatch(expected):
+        raise ValueError(f"Invalid SHA-256 for {destination.name}")
+    curl(url, destination)
+    with destination.open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual != expected:
+        raise RuntimeError(f"SHA-256 mismatch for {destination.name}")
+    print(f"Verified {destination.name}: {actual}", flush=True)
+
+
+def asset_digest(release, name):
+    matches = [a for a in release["assets"] if a["name"] == name]
+    if len(matches) != 1:
+        raise RuntimeError(f"Missing official asset {name}")
+    digest = matches[0].get("digest") or ""
+    if not digest.startswith("sha256:") or not SHA.fullmatch(digest[7:]):
+        raise RuntimeError(f"No official SHA-256 for {name}")
+    return digest[7:]
+
+
+def extract_member(archive, name, destination):
+    # Extract only explicitly selected members, never arbitrary archive paths.
+    with archive.open(name) as source, destination.open("wb") as target:
+        shutil.copyfileobj(source, target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", default="")
+    parser.add_argument("--lock", type=Path, required=True)
+    args = parser.parse_args()
+    lock = json.loads(args.lock.read_text())
+    version = args.version or lock["version"]
+    if not TAG.fullmatch(version):
+        raise ValueError("An exact Godot 4 release tag is required")
+    if not args.version and not version.endswith("-stable"):
+        raise ValueError("Production must use a stable Godot release")
+    prefix = f"Godot_v{version}"
+    editor_name = f"{prefix}_linux.x86_64.zip"
+    templates_name = f"{prefix}_export_templates.tpz"
+    url = f"{REPO}/releases/download/{version}/"
+    target = Path("/opt/godot")
+    target.mkdir(parents=True, exist_ok=False)
+    print(f"Installing Godot {version}", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="godot-download-") as directory:
+        tmp = Path(directory)
+        if version == lock["version"]:
+            editor_sha = lock["editor_sha256"]
+            templates_sha = lock["templates_sha256"]
+        else:
+            curl(API + version, tmp / "release.json")
+            release = json.loads((tmp / "release.json").read_text())
+            if release["tag_name"] != version or release.get("draft"):
+                raise RuntimeError("Unexpected release metadata")
+            editor_sha = asset_digest(release, editor_name)
+            templates_sha = asset_digest(release, templates_name)
+        editor = tmp / editor_name
+        verified_download(url + editor_name, editor, editor_sha)
+        binary = target / "godot"
+        with zipfile.ZipFile(editor) as archive:
+            extract_member(archive, editor_name.removesuffix(".zip"), binary)
+        binary.chmod(0o755)
+        editor.unlink()
+        (target / "_sc_").touch()
+        data = target / "editor_data"
+        data.mkdir()
+        shutil.chown(data, user="user", group="user")
+
+        templates = tmp / templates_name
+        verified_download(url + templates_name, templates, templates_sha)
+        with zipfile.ZipFile(templates) as archive:
+            folder = archive.read("templates/version.txt").decode("utf-8").strip()
+            if folder != version.replace("-", "."):
+                raise RuntimeError(f"Unexpected template version {folder!r} for {version}")
+            destination = data / "export_templates" / folder
+            destination.mkdir(parents=True)
+            for name in WEB:
+                extract_member(archive, f"templates/{name}", destination / name)
+            (destination / "version.txt").write_text(folder + "\n")
+        # No downloaded archive is retained in the image.
+    (target / ".open-terminal-version").write_text(version + "\n")
+    link = Path("/usr/local/bin/godot")
+    link.symlink_to(binary)
+    actual = subprocess.check_output([str(binary), "--version"], text=True).strip()
+    if not actual.startswith(folder + "."):
+        raise RuntimeError(f"Unexpected editor version: {actual}")
+    print(actual, flush=True)
+
+
+if __name__ == "__main__":
+    main()

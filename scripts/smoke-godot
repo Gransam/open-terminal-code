@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Exercise Blender -> GLB -> Godot physics -> Web export -> Chromium."""
+
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+
+BLENDER = """
+from pathlib import Path
+import sys
+import bpy
+
+out = Path(sys.argv[sys.argv.index("--") + 1])
+cube = bpy.data.objects["Cube"]
+material = bpy.data.materials.new("Smoke orange")
+material.diffuse_color = (0.95, 0.25, 0.06, 1.0)
+material.use_nodes = True
+material.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = material.diffuse_color
+cube.data.materials.clear()
+cube.data.materials.append(material)
+bpy.ops.object.select_all(action="DESELECT")
+cube.select_set(True)
+bpy.context.view_layer.objects.active = cube
+bpy.ops.export_scene.gltf(filepath=str(out), export_format="GLB", use_selection=True)
+"""
+
+PROJECT = """
+config_version=5
+
+[application]
+config/name="Open Terminal Godot Smoke"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[display]
+window/size/viewport_width=480
+window/size/viewport_height=320
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.06, 0.08, 0.12, 1)
+"""
+
+SCENE = """
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+"""
+
+PRESETS = """
+[preset.0]
+name="Web"
+platform="Web"
+runnable=true
+dedicated_server=false
+custom_features=""
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path=""
+script_export_mode=2
+
+[preset.0.options]
+custom_template/debug=""
+custom_template/release=""
+variant/extensions_support=false
+variant/thread_support=false
+html/canvas_resize_policy=2
+progressive_web_app/enabled=false
+"""
+
+GAME = """
+extends Node3D
+
+var falling: RigidBody3D
+var player: CharacterBody3D
+var frames := 0
+var verified := false
+var moved := false
+
+func _ready() -> void:
+    var floor_body := StaticBody3D.new()
+    add_child(floor_body)
+    floor_body.position = Vector3(0, -0.5, 0)
+    add_box_collision(floor_body, Vector3(8, 1, 8))
+    add_box_mesh(floor_body, Vector3(8, 1, 8), Color(0.22, 0.30, 0.38))
+
+    falling = RigidBody3D.new()
+    add_child(falling)
+    falling.position = Vector3(0, 2.5, 0)
+    add_box_collision(falling, Vector3.ONE)
+    var model := preload("res://cube.glb").instantiate() as Node3D
+    if model == null or model.find_children("*", "MeshInstance3D", true, false).is_empty():
+        fail("Imported Blender GLB has no mesh")
+        return
+    falling.add_child(model)
+    model.scale = Vector3(0.5, 0.5, 0.5)
+
+    player = CharacterBody3D.new()
+    add_child(player)
+    player.position = Vector3(-2, 0.5, 0)
+    add_box_collision(player, Vector3.ONE)
+    add_box_mesh(player, Vector3.ONE, Color(0.15, 0.7, 0.9))
+
+    var light := DirectionalLight3D.new()
+    add_child(light)
+    light.rotation_degrees = Vector3(-55, -35, 0)
+    light.light_energy = 1.6
+    var ambient := WorldEnvironment.new()
+    ambient.environment = Environment.new()
+    ambient.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+    ambient.environment.ambient_light_color = Color.WHITE
+    ambient.environment.ambient_light_energy = 0.4
+    add_child(ambient)
+    var camera := Camera3D.new()
+    add_child(camera)
+    camera.position = Vector3(5, 5, 8)
+    camera.look_at(Vector3.ZERO)
+    camera.current = true
+
+func add_box_collision(parent: Node3D, size: Vector3) -> void:
+    var collision := CollisionShape3D.new()
+    var box := BoxShape3D.new()
+    box.size = size
+    collision.shape = box
+    parent.add_child(collision)
+
+func add_box_mesh(parent: Node3D, size: Vector3, color: Color) -> void:
+    var instance := MeshInstance3D.new()
+    var box := BoxMesh.new()
+    box.size = size
+    var material := StandardMaterial3D.new()
+    material.albedo_color = color
+    instance.mesh = box
+    instance.material_override = material
+    parent.add_child(instance)
+
+func fail(message: String) -> void:
+    push_error(message)
+    set_physics_process(false)
+    if OS.has_feature("web"):
+        JavaScriptBridge.eval("document.documentElement.dataset.godotSmoke = 'failed'", true)
+    else:
+        get_tree().quit(1)
+
+func _physics_process(delta: float) -> void:
+    frames += 1
+    player.velocity.x = 2.0 if Input.is_physical_key_pressed(KEY_RIGHT) else 0.0
+    player.velocity.y -= 9.8 * delta
+    player.move_and_slide()
+    if not moved and player.position.x > -1.7:
+        moved = true
+        if OS.has_feature("web"):
+            JavaScriptBridge.eval("document.documentElement.dataset.godotMoved = 'yes'", true)
+    if not verified and frames >= 150:
+        if absf(falling.position.y - 0.5) > 0.15 or falling.linear_velocity.length() > 0.2:
+            fail("Physics did not settle on the floor: " + str(falling.position))
+            return
+        verified = true
+        print("GODOT_PHYSICS_OK")
+        if OS.has_feature("web"):
+            JavaScriptBridge.eval("document.documentElement.dataset.godotSmoke = 'ready'", true)
+        else:
+            get_tree().quit(0)
+"""
+
+
+def run(command, environment, timeout=120):
+    result = subprocess.run(
+        command, env=environment, timeout=timeout, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    return result.stdout
+
+
+class WebHandler(SimpleHTTPRequestHandler):
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".wasm": "application/wasm",
+        ".pck": "application/octet-stream",
+    }
+
+
+def check_web(web):
+    handler = partial(WebHandler, directory=str(web))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=["--use-gl=angle", "--use-angle=swiftshader",
+                      "--enable-unsafe-swiftshader"],
+            )
+            try:
+                page = browser.new_page(viewport={"width": 640, "height": 480})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("console", lambda message: print(
+                    f"Chromium {message.type}: {message.text}", flush=True
+                ) if message.type in ("error", "warning") else None)
+                response = page.goto(
+                    f"http://127.0.0.1:{server.server_port}/index.html",
+                    wait_until="load", timeout=60000,
+                )
+                if response is None or not response.ok:
+                    raise RuntimeError("Could not load exported game")
+                page.wait_for_function(
+                    "['ready', 'failed'].includes(document.documentElement.dataset.godotSmoke)",
+                    timeout=90000,
+                )
+                if page.evaluate("document.documentElement.dataset.godotSmoke") != "ready":
+                    raise RuntimeError("Web physics failed")
+                canvas = page.locator("canvas")
+                canvas.click(timeout=10000)
+                page.keyboard.down("ArrowRight")
+                try:
+                    page.wait_for_function(
+                        "document.documentElement.dataset.godotMoved === 'yes'",
+                        timeout=15000,
+                    )
+                finally:
+                    page.keyboard.up("ArrowRight")
+                if errors:
+                    raise RuntimeError(f"Browser JavaScript errors: {errors}")
+                print("Godot WebAssembly startup, physics and keyboard: OK", flush=True)
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def main():
+    environment = os.environ.copy()
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        environment.pop(name, None)
+    with tempfile.TemporaryDirectory(prefix="smoke-godot-") as directory:
+        root = Path(directory)
+        project = root / "project"
+        project.mkdir()
+        web = root / "web"
+        web.mkdir()
+        for name, content in (
+            ("project.godot", PROJECT), ("main.tscn", SCENE),
+            ("main.gd", GAME), ("export_presets.cfg", PRESETS),
+        ):
+            (project / name).write_text(content.lstrip(), encoding="utf-8")
+        blender_script = root / "model.py"
+        blender_script.write_text(BLENDER, encoding="utf-8")
+        for variable, folder in (
+            ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+        ):
+            environment[variable] = str(root / folder)
+            (root / folder).mkdir()
+        run(["blender", "--background", "--factory-startup", "--threads", "2",
+             "--python-exit-code", "1", "--python", str(blender_script),
+             "--", str(project / "cube.glb")], environment)
+        if not (project / "cube.glb").is_file():
+            raise RuntimeError("Blender did not export GLB")
+        base = ["godot", "--headless", "--path", str(project)]
+        run(base + ["--editor", "--import"], environment)
+        output = run(base, environment, timeout=45)
+        if "GODOT_PHYSICS_OK" not in output:
+            raise RuntimeError("Native physics test did not complete")
+        run(base + ["--export-release", "Web", str(web / "index.html")],
+            environment, timeout=180)
+        for name in ("index.html", "index.js", "index.wasm", "index.pck"):
+            if not (web / name).is_file() or not (web / name).stat().st_size:
+                raise RuntimeError(f"Missing web export: {name}")
+        check_web(web)
+    print("Blender GLB -> Godot headless physics -> Web -> Playwright: OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()
