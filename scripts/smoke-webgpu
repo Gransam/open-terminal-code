@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Local WebGPU compute, shader rendering and screenshot test; no external sites."""
+import argparse
+from io import BytesIO
+import json
+import os
+import signal
+import tempfile
+
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+PROFILES = {
+    "software": [
+        "--enable-gpu", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        "--enable-features=Vulkan", "--use-angle=swiftshader",
+        "--use-vulkan=swiftshader", "--use-webgpu-adapter=swiftshader",
+        "--enable-unsafe-swiftshader",
+    ],
+    "hardware": [
+        "--enable-gpu", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+        "--enable-features=Vulkan", "--use-angle=vulkan",
+        "--use-vulkan=native", "--disable-vulkan-surface",
+    ],
+}
+
+PROGRAM = """async () => {
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) throw Error("No WebGPU adapter");
+    const d = await a.requestDevice();
+    window.gpuState = {adapter:a, device:d, lost:null, errors:[]};
+    d.lost.then(i => window.gpuState.lost = i.message || i.reason);
+    d.addEventListener("uncapturederror", e => window.gpuState.errors.push(e.error.message));
+    const storage = d.createBuffer({size:4, usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+    const output = d.createBuffer({size:4, usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+    const cs = d.createShaderModule({code:
+        "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(1) fn main(){v[0]=6u*7u;}"});
+    const cp = await d.createComputePipelineAsync({layout:"auto",compute:{module:cs,entryPoint:"main"}});
+    const bg = d.createBindGroup({layout:cp.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:storage}}]});
+    const e = d.createCommandEncoder();
+    const c = e.beginComputePass();
+    c.setPipeline(cp); c.setBindGroup(0,bg); c.dispatchWorkgroups(1); c.end();
+    e.copyBufferToBuffer(storage,0,output,0,4);
+    d.queue.submit([e.finish()]);
+    await output.mapAsync(GPUMapMode.READ);
+    const compute = new Uint32Array(output.getMappedRange())[0];
+    output.unmap();
+    const module = d.createShaderModule({code:
+        "@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3)); return vec4f(p[i],0,1);} @fragment fn fs()->@location(0) vec4f{return vec4f(0,1,0,1);}"});
+    async function pipeline(format) {
+        return d.createRenderPipelineAsync({layout:"auto",vertex:{module,entryPoint:"vs"},fragment:{module,entryPoint:"fs",targets:[{format}]}});
+    }
+    function render(texture,p) {
+        const e=d.createCommandEncoder();
+        const r=e.beginRenderPass({colorAttachments:[{view:texture.createView(),clearValue:{r:1,g:0,b:0,a:1},loadOp:"clear",storeOp:"store"}]});
+        r.setPipeline(p); r.draw(3); r.end(); return e;
+    }
+    const texture=d.createTexture({size:[64,64],format:"rgba8unorm",usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+    const pixels=d.createBuffer({size:16384,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+    const re=render(texture,await pipeline("rgba8unorm"));
+    re.copyTextureToBuffer({texture},{buffer:pixels,bytesPerRow:256},[64,64]);
+    d.queue.submit([re.finish()]);
+    await pixels.mapAsync(GPUMapMode.READ);
+    const offscreen=Array.from(new Uint8Array(pixels.getMappedRange()).slice(8320,8324));
+    pixels.unmap();
+    const ctx=document.querySelector("canvas").getContext("webgpu");
+    const format=navigator.gpu.getPreferredCanvasFormat();
+    ctx.configure({device:d,format,alphaMode:"opaque"});
+    const rp=await pipeline(format);
+    function frame(){
+        if(window.gpuState.lost || window.gpuState.errors.length) return;
+        d.queue.submit([render(ctx.getCurrentTexture(),rp).finish()]);
+        requestAnimationFrame(frame);
+    }
+    frame();
+    await d.queue.onSubmittedWorkDone();
+    return {vendor:a.info.vendor,architecture:a.info.architecture,fallback:a.info.isFallbackAdapter,compute,offscreen};
+}"""
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=PROFILES, default="software")
+    args = parser.parse_args()
+    # Hard bound even if a browser GPU promise never resolves.
+    signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
+    signal.alarm(90)
+    with tempfile.TemporaryDirectory(prefix="webgpu-runtime-") as runtime:
+        os.environ["XDG_RUNTIME_DIR"] = runtime
+        os.environ.pop("DISPLAY", None)
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, channel="chromium",
+                                        args=PROFILES[args.profile], timeout=20000)
+            try:
+                page = browser.new_page(viewport={"width":256,"height":256})
+                page.route("**/*", lambda r: r.fulfill(
+                    content_type="text/html", body='<canvas width="64" height="64"></canvas>')
+                    if r.request.url == "https://webgpu.test/" else r.abort())
+                page.goto("https://webgpu.test/")
+                result = page.evaluate(PROGRAM)
+                print(json.dumps(result), flush=True)
+                assert result["compute"] == 42, result
+                assert result["offscreen"] == [0,255,0,255], result
+                if args.profile == "software":
+                    assert result["fallback"] and result["architecture"] == "swiftshader", result
+                else:
+                    assert not result["fallback"] and result["architecture"] != "swiftshader", result
+                page.wait_for_timeout(500)
+                png = page.locator("canvas").screenshot(timeout=10000)
+                pixel = Image.open(BytesIO(png)).convert("RGB").getpixel((32,32))
+                state = page.evaluate("() => ({lost:gpuState.lost,errors:gpuState.errors})")
+                print("Canvas pixel:", pixel, "Device state:", state, flush=True)
+                assert not state["lost"] and not state["errors"], state
+                assert pixel == (0,255,0), pixel
+            finally:
+                browser.close()
+    signal.alarm(0)
+    print("WebGPU compute, WGSL, offscreen and canvas: OK", flush=True)
+
+if __name__ == "__main__":
+    main()

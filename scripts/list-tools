@@ -26,7 +26,7 @@ GROUPS = {
         "node": ["playwright"],
     },
     "3D and graphics": {
-        "commands": "blender smoke-blender godot smoke-godot openscad inkscape dot convert magick".split(),
+        "commands": "blender smoke-blender godot smoke-godot smoke-webgpu check-gpu vulkaninfo openscad inkscape dot convert magick".split(),
         "python": "trimesh pillow opencv-python-headless".split(),
         "node": ["@gltf-transform/cli", "three"],
     },
@@ -230,6 +230,31 @@ def registered_capabilities(py, node, warnings, registry=REGISTRY):
     return result
 
 
+def graphics_info(root=Path("/dev/dri")):
+    import stat
+    devices = []
+    for path in sorted(root.glob("renderD*")):
+        try:
+            if not stat.S_ISCHR(path.stat().st_mode):
+                continue
+            devices.append({"path": str(path),
+                            "permission_check": os.access(path, os.R_OK | os.W_OK)})
+        except OSError:
+            continue
+    return {"render_nodes": devices, "hardware_validated": False,
+            "note": "Permission check only; use check-gpu for actual device access and rendering."}
+
+
+def graphics_output(info):
+    print("\nRuntime graphics (no rendering probe):")
+    if not info["render_nodes"]:
+        print("  No DRM render nodes exposed.")
+    for node in info["render_nodes"]:
+        print("  " + node["path"] + ": " +
+              ("read/write permissions" if node["permission_check"] else "permissions unavailable"))
+    print("  " + info["note"])
+
+
 def collect(detailed):
     warnings = []
     py = python_packages()
@@ -238,6 +263,7 @@ def collect(detailed):
         "python": {"executable": sys.executable, "version": sys.version.split()[0]},
         "blender": blender_info(),
         "godot": godot_info(),
+        "graphics": graphics_info(),
         "groups": {},
         "warnings": warnings,
         "capabilities": registered_capabilities(py, node, warnings),
@@ -304,6 +330,7 @@ def text_output(data, detailed):
             print("  Python: " + pairs(group["python_packages"]))
         if group["node_global_packages"]:
             print("  npm global: " + pairs(group["node_global_packages"]))
+    graphics_output(data["graphics"])
     if data["capabilities"]:
         print("\nConfigured capabilities (local checks; build tests not rerun):")
         capability_output(data["capabilities"])
@@ -337,9 +364,14 @@ def main():
                 parser.error(f"No registered capabilities for {key}; use list-tools or list-tools --all")
             records = {key: records[key]}
         if args.json:
-            print(json.dumps({"capabilities": records, "warnings": data["warnings"]}, indent=2, ensure_ascii=False))
+            result = {"capabilities": records, "warnings": data["warnings"]}
+            if "graphics" in records:
+                result["graphics"] = data["graphics"]
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         else:
             capability_output(records, detailed=True)
+            if "graphics" in records:
+                graphics_output(data["graphics"])
             for warning in data["warnings"]:
                 print(f"Warning: {warning}", file=sys.stderr)
     elif args.json:

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""On-demand graphics diagnostics. Experimental browser flags apply only to local tests."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from playwright.sync_api import sync_playwright
+
+def run(label, command, timeout):
+    print("\n" + label, flush=True)
+    try:
+        p = subprocess.run(command, timeout=timeout, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        print(p.stdout[-8000:], flush=True)
+        return p.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(str(e), flush=True)
+        return False
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--webgpu", choices=["software","hardware","both"])
+    parser.add_argument("--eevee", action="store_true", help="render a small Blender scene")
+    args = parser.parse_args()
+    nodes = sorted(Path("/dev/dri").glob("renderD*"))
+    print("DRM render nodes:", flush=True)
+    accessible = []
+    for path in nodes:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+            os.close(fd)
+            accessible.append(path)
+            print(path, "open OK", flush=True)
+        except OSError as e:
+            print(path, e, flush=True)
+    if not nodes:
+        print("None exposed", flush=True)
+    run("Vulkan enumeration (not a rendering test)", ["vulkaninfo","--summary"], 20)
+    try:
+        with sync_playwright() as p:
+            flags = ["--enable-gpu","--use-gl=angle","--use-angle=gl-egl"] if accessible else [
+                "--use-angle=swiftshader","--enable-unsafe-swiftshader"]
+            browser = p.chromium.launch(headless=True,channel="chromium",args=flags,timeout=20000)
+            try:
+                page = browser.new_page()
+                print("WebGL2:", page.evaluate("""() => {
+                    const gl=document.createElement('canvas').getContext('webgl2');
+                    if(!gl) return null;
+                    const e=gl.getExtension('WEBGL_debug_renderer_info');
+                    return e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+                }"""), flush=True)
+            finally:
+                browser.close()
+    except Exception as e:
+        print("WebGL probe failed:", str(e)[:1000], flush=True)
+    ok = True
+    if args.webgpu:
+        for profile in (["software","hardware"] if args.webgpu=="both" else [args.webgpu]):
+            ok = run("WebGPU "+profile, ["smoke-webgpu","--profile",profile],100) and ok
+    if args.eevee:
+        code = """import bpy,gpu,tempfile
+from pathlib import Path
+s=bpy.context.scene
+s.render.engine='BLENDER_EEVEE'
+s.render.resolution_x=s.render.resolution_y=128
+s.render.resolution_percentage=100
+s.render.image_settings.file_format='PNG'
+with tempfile.TemporaryDirectory() as tmp:
+    s.render.filepath=str(Path(tmp)/'render.png')
+    bpy.ops.render.render(write_still=True)
+    im=bpy.data.images.load(s.render.filepath)
+    assert tuple(im.size)==(128,128)
+    values=list(im.pixels)[::4]
+    assert max(values)-min(values)>0.05, 'Uniform image'
+    print('EEVEE renderer:',gpu.platform.renderer_get())
+    print('EEVEE render: OK')
+"""
+        ok = run("EEVEE",["blender","-b","--factory-startup","--threads","2","--python-exit-code","1","--python-expr",code],120) and ok
+    return 0 if ok else 1
+
+if __name__ == "__main__":
+    sys.exit(main())

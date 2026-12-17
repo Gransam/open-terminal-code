@@ -11,7 +11,7 @@ USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ripgrep fd-find shellcheck shfmt git-lfs postgresql-client redis-tools \
       tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra libimage-exiftool-perl \
-      libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxkbcommon0 libxrandr2 libxxf86vm1 libsm6 libice6 libgomp1 libwayland-client0 xz-utils \
+      libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxkbcommon0 libxrandr2 libxxf86vm1 libsm6 libice6 libgomp1 libwayland-client0 xz-utils mesa-vulkan-drivers vulkan-tools \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 
@@ -88,6 +88,12 @@ RUN chmod +x /usr/local/bin/capture-web /usr/local/bin/check-web /usr/local/bin/
     && test -x /usr/bin/chromium \
     && runuser -u user -- /usr/local/bin/smoke-browser
 
+# WebGPU software validation, independent of host graphics devices.
+COPY scripts/smoke-webgpu scripts/check-gpu /usr/local/bin/
+RUN chmod +x /usr/local/bin/smoke-webgpu /usr/local/bin/check-gpu \
+    && python -m py_compile /usr/local/bin/smoke-webgpu /usr/local/bin/check-gpu \
+    && runuser -u user -- /usr/local/bin/smoke-webgpu
+
 # Blender officiel : derniere version stable (toutes branches), ou version precise en option.
 # L'archive est verifiee et extraite dans la meme couche, sans conserver le telechargement.
 ARG BLENDER_VERSION=latest
@@ -105,7 +111,7 @@ RUN chmod +x /usr/local/bin/smoke-blender \
 # Register capabilities only after the corresponding build tests succeed.
 COPY scripts/register-capabilities /usr/local/lib/open-terminal/register-capabilities
 RUN python -m py_compile /usr/local/lib/open-terminal/register-capabilities \
-    && python /usr/local/lib/open-terminal/register-capabilities blender playwright powershell
+    && python /usr/local/lib/open-terminal/register-capabilities blender playwright powershell graphics
 
 # Inventaire local, sans installation ni lancement de logiciels lourds.
 COPY scripts/list-tools /usr/local/bin/list-tools
@@ -114,11 +120,11 @@ RUN chmod +x /usr/local/bin/list-tools \
     && python -m py_compile /usr/local/bin/list-tools \
     && runuser -u user -- python /tmp/test-list-tools \
     && rm -f /tmp/test-list-tools \
-    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--all", "--json"], text=True)); assert {"blender", "chromium", "capture-web", "check-web", "smoke-blender", "pwsh", "list-tools"} <= d["commands"].keys(); assert d["blender"]["version"]; assert "trimesh" in d["python_packages"]; assert "playwright" in d["node_global_packages"]; assert {"blender", "playwright", "powershell"} <= d["capabilities"].keys(); assert all(f["status"] == "available" for r in d["capabilities"].values() for f in r["capabilities"])'
+    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--all", "--json"], text=True)); assert {"blender", "chromium", "capture-web", "check-web", "smoke-blender", "pwsh", "list-tools"} <= d["commands"].keys(); assert d["blender"]["version"]; assert "trimesh" in d["python_packages"]; assert "playwright" in d["node_global_packages"]; assert {"blender", "playwright", "powershell", "graphics"} <= d["capabilities"].keys(); assert all(f["status"] == "available" for r in d["capabilities"].values() for f in r["capabilities"])'
 
 # Contexte minimal pour tous les modeles IA ; les logiciels restent decouvrables a la demande.
 # Garder le prompt systeme dynamique officiel (ne pas definir OPEN_TERMINAL_SYSTEM_PROMPT).
-ENV OPEN_TERMINAL_INFO="You have a capable, persistent Linux development environment. Use list-tools to discover installed tools and configured capabilities; use list-tools TOOL for focused details. Reuse installed runtimes, browsers and templates before downloading anything; verify what is missing. Inspect file types before reading, never dump binaries as text, bound command outputs, and implement and test incrementally. Choose freely between integrated Browser tools (when available), Playwright, shell commands, and other methods based on the task. Playwright supports deeper scripted browser automation; neither option is mandatory. Verify results, adapt to failures, and preserve existing work. A headless container can still produce screenshots and renders without a display server: use Chromium/Playwright (SwiftShader for WebGL if needed), or Blender CPU rendering. Godot native headless mode does not render; for visual checks of Godot Web games, export to Web and capture in a headless browser. For visual tasks, inspect actual pixels with read_file when possible; functional tests alone do not validate appearance. display_file only opens the user viewer."
+ENV OPEN_TERMINAL_INFO="You have a capable, persistent Linux development environment. Use list-tools to discover installed tools and configured capabilities; use list-tools TOOL for focused details. Reuse installed runtimes, browsers and templates before downloading anything; verify what is missing. Inspect file types before reading, never dump binaries as text, bound command outputs, and implement and test incrementally. Choose freely between integrated Browser tools (when available), Playwright, shell commands, and other methods based on the task. Playwright supports deeper scripted browser automation; neither option is mandatory. Verify results, adapt to failures, and preserve existing work. A headless container can still produce screenshots and renders without a display server: use Chromium/Playwright or Blender CPU rendering. Software WebGPU and WebGL profiles are available without a physical GPU; use list-tools graphics for validated configurations and check-gpu for optional hardware diagnostics. Godot native headless mode does not render; for visual checks of Web exports, capture in a headless browser. For visual tasks, inspect actual pixels with read_file when possible; functional tests alone do not validate appearance. display_file only opens the user viewer."
 ENV OPEN_TERMINAL_EXECUTE_DESCRIPTION="Explore the environment and inspect command results. For Open Terminal Browser > Ports live previews, run development servers as managed foreground processes and track them with get_process_status."
 
 # Reprendre l'utilisateur non-root et le repertoire de travail de l'image officielle.
@@ -142,7 +148,7 @@ RUN chmod +x /usr/local/bin/smoke-godot \
     && python -m py_compile /usr/local/bin/smoke-godot \
     && runuser -u user -- /usr/local/bin/smoke-godot \
     && python /usr/local/lib/open-terminal/register-capabilities godot \
-    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--json"], text=True)); assert d["godot"]["version"]; assert "godot" in d["groups"]["3D and graphics"]["commands"]; assert {"godot", "blender", "playwright", "powershell"} <= d["capabilities"].keys(); assert all(f["status"] == "available" for r in d["capabilities"].values() for f in r["capabilities"])' \
+    && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "--json"], text=True)); assert d["godot"]["version"]; assert "godot" in d["groups"]["3D and graphics"]["commands"]; assert {"godot", "blender", "playwright", "powershell", "graphics"} <= d["capabilities"].keys(); assert all(f["status"] == "available" for r in d["capabilities"].values() for f in r["capabilities"])' \
     && runuser -u user -- python -c 'import json, subprocess; d=json.loads(subprocess.check_output(["list-tools", "godot", "--json"], text=True)); assert set(d["capabilities"]) == {"godot"}; assert all(f["status"] == "available" for f in d["capabilities"]["godot"]["capabilities"])' \
     && find /opt/godot/editor_data -mindepth 1 -maxdepth 1 ! -name export_templates -exec rm -rf {} +
 

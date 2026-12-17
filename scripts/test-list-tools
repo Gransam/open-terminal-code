@@ -62,3 +62,12 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("Missing browser must not be reported as installed")
 print("Playwright cache naming regression test: OK")
+
+# Device discovery must not treat a regular file as a GPU.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    assert api["graphics_info"](root)["render_nodes"] == []
+    (root / "renderD128").touch()
+    assert api["graphics_info"](root)["render_nodes"] == []
+    assert not api["graphics_info"](root)["hardware_validated"]
+print("Graphics discovery regression test: OK")

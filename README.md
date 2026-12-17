@@ -19,6 +19,7 @@ Outils ajoutes et partages entre toutes les instances :
 | Documents et images | `tesseract` (OCR anglais/francais), `exiftool` |
 | PowerShell | `pwsh` (PowerShell 7), `Pester`, `PSScriptAnalyzer` |
 | Creation et rendu 3D | `blender` (binaire officiel, Cycles CPU, OpenImageDenoise, API `bpy`), `trimesh` (Python du terminal) |
+| Graphismes | `mesa-vulkan-drivers`, `vulkan-tools`, WebGPU logiciel SwiftShader, diagnostics GPU |
 | Jeux et simulations | `godot` (GDScript, headless, export Web monothread) |
 
 Deux usages coexistent : le Chromium systeme `/usr/bin/chromium` reste disponible (notamment pour Browser), et les navigateurs Chromium officiels attendus par **Playwright Python et Node.js** sont telecharges **une fois pendant la construction de l'image** dans `/opt/playwright-browsers` (`PLAYWRIGHT_BROWSERS_PATH`). Cela inclut Chromium et son headless shell. Les conteneurs reutilisent les couches de l'image Docker : `chromium.launch(headless=True)` fonctionne normalement **sans `executable_path` ni installation supplementaire**. Si un projet installe une autre version de Playwright exigeant une revision differente, celle-ci peut toutefois necessiter une installation adaptee.
@@ -79,6 +80,32 @@ Il genere `desktop.png`, `tablet.png`, `mobile.png` et `report.json`. Il teste n
 **Vision :** pour analyser les captures en pixels, employer `read_file`. `display_file` sert uniquement a les montrer a l'utilisateur.
 
 **Philosophie :** aucun ordre de preference entre les outils Browser integres et Playwright. Browser permet d'interagir avec les onglets Open WebUI ; Playwright permet des automatisations et tests plus approfondis. Le modele explore les capacites installees et choisit librement. Le build execute `smoke-browser` **en tant que l'utilisateur non-root**, qui lance le Chromium Playwright preinstalle via Python et Node.js **sans chemin explicite et sans acces reseau**.
+
+## Capacites graphiques et GPU optionnel
+
+`list-tools graphics` affiche le profil logiciel valide au build et les noeuds DRM exposes, sans lancer de navigateur. Les permissions ne garantissent pas un acces effectif ni un rendu materiel.
+
+```bash
+list-tools graphics
+smoke-webgpu                 # calcul WGSL, rendu hors ecran et pixels du canvas
+check-gpu                    # acces DRM, enumeration Vulkan, identification WebGL
+check-gpu --webgpu both      # profils logiciel et materiel, tests locaux
+check-gpu --eevee            # rendu Blender optionnel
+```
+
+Le build valide WebGPU logiciel avec Chromium Playwright complet (`channel="chromium"`), SwiftShader et composition Vulkan, sans GPU physique ni serveur d'affichage. Les options exactes sont dans `smoke-webgpu` (PROFILES). Elles sont reservees aux tests locaux de confiance, jamais imposees au navigateur global. Aucun Xvfb supplementaire ni service permanent n'est installe.
+
+Le rendu WebGL ou EEVEE peut exploiter un GPU Mesa accessible. Le rendu WebGPU materiel depend du pilote et de Chromium : l'initialisation d'un adaptateur ne suffit pas a valider le canvas. Utiliser le profil logiciel si le test materiel echoue. La disponibilite et les performances de l'acceleration materielle ne sont pas garanties par le build.
+
+Pour exposer un GPU DRM dans Docker, l'administrateur doit autoriser le peripherique via `--device` et le groupe approprie via `--group-add`. Exemple de diagnostic depuis un hote Docker ayant un render node accessible :
+
+```bash
+docker run --rm --device /dev/dri/renderD128 \
+  --group-add "$(stat -c '%g' /dev/dri/renderD128)" \
+  --entrypoint check-gpu ghcr.io/gransam/open-terminal-code:latest
+```
+
+Le passage du GPU aux instances dynamiques depend de l'orchestrateur ; cette image ne modifie pas son isolation ni ses permissions. Ne pas utiliser de conteneur privilegie pour contourner cette restriction.
 
 ## Creation et rendu 3D headless
 

@@ -159,6 +159,28 @@ def playwright():
     ])
 
 
+def graphics():
+    cache = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+    browser_manifest = Path(metadata.distribution("playwright").locate_file(
+        "playwright/driver/package/browsers.json"))
+    return manifest("graphics", "software profile", [command("check-gpu")], [
+        feature("WebGPU software compute, WGSL rendering and canvas screenshots",
+                "smoke-webgpu", [command("smoke-webgpu"), py_package("playwright"),
+                 py_package("pillow"), rule("env", "PLAYWRIGHT_BROWSERS_PATH", str(cache))]
+                + browser_requirements(browser_manifest, cache),
+                "Use smoke-webgpu for a local test; read its PROFILES software flags for custom Playwright scripts."),
+        feature("Vulkan enumeration utility", None, [command("vulkaninfo")],
+                "Driver enumeration is not proof of working rendering."),
+        feature("Optional graphics hardware diagnostics", None,
+                hint="check-gpu probes WebGL and Vulkan; --webgpu both and --eevee run optional rendering tests. Hardware is not build-tested."),
+    ], [
+        "Use channel='chromium' and the software profile from smoke-webgpu for trusted local WebGPU tests.",
+        "Experimental browser flags are not global defaults and are not intended for arbitrary websites.",
+        "DRM access alone does not establish hardware rendering; software fallback remains available.",
+        "No physical GPU or virtual display is required for the validated software profile.",
+    ])
+
+
 def powershell():
     # Validate in the same unprivileged user context as the other smoke tests.
     program = """
@@ -192,7 +214,7 @@ foreach ($name in @('Pester', 'PSScriptAnalyzer')) {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     generators = {"blender": blender, "godot": godot,
-                  "playwright": playwright, "powershell": powershell}
+                  "playwright": playwright, "powershell": powershell, "graphics": graphics}
     parser.add_argument("tools", nargs="+", choices=sorted(generators))
     args = parser.parse_args()
     REGISTRY.mkdir(parents=True, exist_ok=True)
